@@ -1,0 +1,88 @@
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;700;800&family=Manrope:wght@400;500;700;800&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root{
+  --safe-area-inset-top:0px;
+  --safe-area-inset-bottom:0px;
+  --obsidian:#0a0c10;
+  --coal:#12151c;
+  --coal2:#171b24;
+  --panel:rgba(20,24,34,.72);
+  --line:rgba(255,255,255,.14);
+  --blood:#e11d3f;
+  --blood2:#ff3355;
+  --ember:#ff7a2f;
+  --gold:#e3b341;
+  --gold2:#ffd970;
+  --bone:#f4f1ea;
+  --muted:#a9b0c0;
+  --ok:#4ade80;
+}
+html{background:var(--obsidian)}
+body{background:radial-gradient(1200px 700px at 80% -10%,#2a1620 0%,transparent 55%),radial-gradient(1000px 600px at -10% 10%,#12202e 0%,transparent 50%),var(--obsidian);color:var(--bone);font-family:'Manrope',system-ui,sans-serif}
+.font-display{font-family:'Sora','Manrope',system-ui,sans-serif;letter-spacing:-.01em}
+input,select,textarea{color-scheme:dark}
+input[type=number]::-webkit-inner-spin-button{opacity:.4}
+.scroll-thin::-webkit-scrollbar{width:6px;height:6px}
+.scroll-thin::-webkit-scrollbar-thumb{background:rgba(255,255,255,.25);border-radius:3px}
+.glass{background:rgba(16,20,28,.58);backdrop-filter:blur(16px) saturate(1.4);-webkit-backdrop-filter:blur(16px) saturate(1.4);border:1px solid rgba(255,255,255,.16);box-shadow:0 18px 50px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.12)}
+.glass-soft{background:rgba(255,255,255,.08);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.14)}
+@keyframes flicker{0%,100%{opacity:1}50%{opacity:.55}}
+.flicker{animation:flicker 2.2s ease-in-out infinite}
+@keyframes riseIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.rise{animation:riseIn .4s cubic-bezier(.2,.9,.25,1) both}
+@keyframes markerIn{from{opacity:0;transform:translate(-50%,-30%) scale(.6)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+.marker-in{animation:markerIn .55s cubic-bezier(.2,1.4,.3,1) both}
+@keyframes beacon{0%{box-shadow:0 0 0 0 rgba(255,217,112,.75)}100%{box-shadow:0 0 0 18px rgba(255,217,112,0)}}
+.beacon{animation:beacon 1.6s ease-out infinite}
+@keyframes selRing{0%,100%{box-shadow:0 0 0 2px rgba(255,217,112,.95),0 0 22px rgba(255,180,60,.55)}50%{box-shadow:0 0 0 4px rgba(255,217,112,.45),0 0 8px rgba(255,180,60,.25)}}
+.sel-ring{animation:selRing 1.4s ease-in-out infinite}
+@keyframes bossAura{0%,100%{box-shadow:0 0 0 2px rgba(255,51,85,.9),0 0 26px rgba(225,29,63,.8)}50%{box-shadow:0 0 0 6px rgba(255,51,85,.35),0 0 10px rgba(225,29,63,.4)}}
+.boss-aura{animation:bossAura 1.5s ease-in-out infinite}
+@keyframes upgradePulse{0%,100%{transform:translateY(0)}50%{transform:translateY(-3px)}}
+.upgrade-pulse{animation:upgradePulse 1.3s ease-in-out infinite}
+@keyframes routeDash{to{stroke-dashoffset:-28}}
+.route-line{stroke-dasharray:7 7;animation:routeDash 1s linear infinite}
+@keyframes smokePuff{0%{opacity:0;transform:translateY(0) scale(.7)}40%{opacity:.55}100%{opacity:0;transform:translateY(-16px) scale(1.25)}}
+.smoke{animation:smokePuff 2.8s ease-out infinite}
+@keyframes sheetUp{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
+.sheet-up{animation:sheetUp .38s cubic-bezier(.2,.9,.25,1) both}
+.map-cell{transition:transform .15s ease,box-shadow .15s ease,filter .15s ease}
+.map-cell:hover{transform:translateY(-2px) scale(1.04);filter:brightness(1.18);z-index:3}
+/* ===== Mapa Vivo Orgánico (sin cuadrícula) ===== */
+.blob-aura{border-radius:58% 42% 55% 45%/48% 60% 40% 52%;filter:blur(16px);pointer-events:none;transition:opacity .45s ease}
+@keyframes spinSlow{to{transform:rotate(360deg)}}
+.vortex{animation:spinSlow 10s linear infinite;background:conic-gradient(from 0deg,rgba(255,51,85,.0),rgba(255,51,85,.85),rgba(168,85,247,.7),rgba(255,51,85,0));border-radius:9999px;filter:blur(1px)}
+@keyframes pinDrop{0%{transform:translate(-50%,-190%) scale(.7);opacity:0}60%{transform:translate(-50%,-92%) scale(1.08);opacity:1}100%{transform:translate(-50%,-100%) scale(1);opacity:1}}
+.pin-drop{animation:pinDrop .45s cubic-bezier(.2,1.4,.3,1) both}
+@keyframes ringExpand{0%{transform:translate(-50%,-50%) scale(.25);opacity:.9}100%{transform:translate(-50%,-50%) scale(1);opacity:0}}
+.ring-expand{animation:ringExpand 1.7s ease-out infinite}
+@keyframes orbFloat{0%,100%{transform:translate(-50%,-54%)}50%{transform:translate(-50%,-62%)}}
+.orb-float{animation:orbFloat 3.2s ease-in-out infinite}
+.orb-glow{box-shadow:0 0 0 2px rgba(255,217,112,.55),0 0 26px rgba(255,190,60,.85),0 14px 28px rgba(0,0,0,.5)}
+.poi-marker{transition:filter .15s ease}
+.poi-marker:hover{filter:brightness(1.22)}
+.map-light{background:radial-gradient(circle,rgba(255,236,180,.20) 0%,rgba(255,236,180,.07) 42%,transparent 68%)}
+input[type=range]{accent-color:var(--gold)}
+/* ===== Ciudad viva: ciudadanos, peticiones y estaciones ===== */
+@keyframes citizenBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-1.6px)}}
+.citizen-bob{animation:citizenBob .42s ease-in-out infinite}
+@keyframes citizenSwingA{0%,100%{transform:rotate(24deg)}50%{transform:rotate(-24deg)}}
+@keyframes citizenSwingB{0%,100%{transform:rotate(-24deg)}50%{transform:rotate(24deg)}}
+.citizen-leg-a{transform-origin:18px 35px;animation:citizenSwingA .42s ease-in-out infinite}
+.citizen-leg-b{transform-origin:22px 35px;animation:citizenSwingB .42s ease-in-out infinite}
+.citizen-arm-a{transform-origin:27px 18px;animation:citizenSwingB .42s ease-in-out infinite}
+.citizen-arm-b{transform-origin:13px 18px;animation:citizenSwingA .42s ease-in-out infinite}
+@keyframes petitionPulse{0%,100%{transform:translateX(-50%) translateY(0) scale(1);box-shadow:0 0 0 0 rgba(255,217,112,.8)}50%{transform:translateX(-50%) translateY(-4px) scale(1.08);box-shadow:0 0 0 10px rgba(255,217,112,0)}}
+.petition-bubble{animation:petitionPulse 1.5s ease-in-out infinite}
+@keyframes seasonFall{0%{transform:translate3d(0,-4vh,0) rotate(0deg);opacity:0}8%{opacity:.95}50%{transform:translate3d(2.2vw,52vh,0) rotate(200deg)}100%{transform:translate3d(-1.4vw,108vh,0) rotate(380deg);opacity:.15}}
+.season-particle{animation-name:seasonFall;animation-timing-function:linear;animation-iteration-count:infinite;will-change:transform}
+/* Ciudad a toda la web: en pantalla completa ocupa todo el monitor/móvil */
+.city-stage:fullscreen{height:100dvh!important;width:100vw!important}
+.city-stage:-webkit-full-screen{height:100dvh!important;width:100vw!important}
+@media (prefers-reduced-motion:reduce){.marker-in,.beacon,.sel-ring,.boss-aura,.route-line,.smoke,.upgrade-pulse,.vortex,.pin-drop,.ring-expand,.orb-float,.citizen-bob,.citizen-leg-a,.citizen-leg-b,.citizen-arm-a,.citizen-arm-b,.petition-bubble,.season-particle{animation:none}}
+
+html,body,#root{min-height:100%}
+body{margin:0}
