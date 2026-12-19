@@ -1264,13 +1264,30 @@ function seedState(): GameState {
   return s;
 }
 
-/* ---------- Guardado: Supabase o este navegador ---------- */
-const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-const supabase = SUPABASE_URL && SUPABASE_ANON_KEY ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
-const CLOUD_MODE = supabase ? "Supabase privado" : "Este navegador";
+/* ---------- Guardado: Supabase privado; local solo en localhost ---------- */
+const cleanEnv = (value: string | undefined) => value?.trim().replace(/^['"]|['"]$/g, "") || undefined;
+const SUPABASE_URL = cleanEnv(import.meta.env.VITE_SUPABASE_URL as string | undefined);
+const SUPABASE_ANON_KEY = cleanEnv(import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined);
+const SUPABASE_URL_OK = !!SUPABASE_URL && /^https:\/\/[^/]+\.supabase\.co\/?$/.test(SUPABASE_URL);
+const SUPABASE_KEY_OK = !!SUPABASE_ANON_KEY && SUPABASE_ANON_KEY.length >= 30;
+const supabase = SUPABASE_URL_OK && SUPABASE_KEY_OK
+  ? createClient(SUPABASE_URL!.replace(/\/$/, ""), SUPABASE_ANON_KEY!)
+  : null;
+const IS_LOCALHOST = ["localhost", "127.0.0.1", "::1"].includes(window.location.hostname);
+const LOCAL_DEV_MODE = !supabase && IS_LOCALHOST;
+const PRIVATE_ACCOUNTS_BLOCKED = !supabase && !IS_LOCALHOST;
+const ENV_DIAGNOSTIC = [
+  { name: "VITE_SUPABASE_URL", ok: SUPABASE_URL_OK },
+  { name: "VITE_SUPABASE_ANON_KEY", ok: SUPABASE_KEY_OK },
+];
+const CLOUD_MODE = supabase ? "Supabase privado" : LOCAL_DEV_MODE ? "Desarrollo local" : "Configuración incompleta";
 type LocalRecord = { id: string; value: unknown };
 const LOCAL_KEY = "imperio_de_bloques_records_v1";
+/* Correccion fase 1.1: en produccion nunca se muestran cuentas locales
+   viejas como si estuvieran abiertas. Se retira ese guardado del navegador. */
+if (PRIVATE_ACCOUNTS_BLOCKED) {
+  try { localStorage.removeItem(LOCAL_KEY); } catch { /* navegador sin almacenamiento */ }
+}
 function loadLocalRecords(): Record<string, LocalRecord[]> {
   try { return JSON.parse(localStorage.getItem(LOCAL_KEY) || "{}") as Record<string, LocalRecord[]>; }
   catch { return {}; }
@@ -1412,6 +1429,10 @@ export default function App() {
         if (error) throw error;
         const list = ((data ?? []) as PublicProfile[]).map(publicGovernor);
         setGovernors(list); setCloud("conectado"); return list;
+      }
+      if (!LOCAL_DEV_MODE) {
+        try { localStorage.removeItem(LOCAL_KEY); } catch { /* sin almacenamiento */ }
+        setGovernors([]); setCloud("local"); return [];
       }
       const data = await api("records.list", { collection: "gobernantes" });
       const list: Governor[] = (data.records ?? []).map((r: { id: string; value: Governor }) => ({ ...r.value, id: r.id, state: normalizeState(r.value.state) }));
@@ -1610,17 +1631,31 @@ export default function App() {
     await loadMyEmpire(authUser);
   };
   const logout = async () => {
-    await saveCloud();
-    if (supabase) await supabase.auth.signOut();
-    setMe(null); setAuthUser(null); setNeedsProfile(false); setAuthRecovery(false); setAuthMessage("");
-    void loadGovernors();
+    setAuthBusy(true);
+    try {
+      await saveCloud();
+      if (supabase) await supabase.auth.signOut({ scope: "local" });
+    } catch {
+      /* Aunque falle la red, la sesion se cierra en esta pantalla. */
+    } finally {
+      setMe(null); setAuthUser(null); setNeedsProfile(false); setAuthRecovery(false); setAuthMessage("");
+      if (PRIVATE_ACCOUNTS_BLOCKED) {
+        try { localStorage.removeItem(LOCAL_KEY); } catch { /* sin almacenamiento */ }
+        setGovernors([]);
+      }
+      setAuthBusy(false);
+      void loadGovernors();
+      showToast("🔐 Sesión cerrada");
+    }
   };
   const enterLocal = (g: Governor) => {
+    if (!LOCAL_DEV_MODE) return;
     setMe({ ...g, state: normalizeState(structuredClone(g.state)) });
     setView("capital");
     showToast(`👑 Bienvenido, ${g.governor}`);
   };
   const registerLocal = async (gov: Governor) => {
+    if (!LOCAL_DEV_MODE) return;
     try {
       const rec = await api("records.create", { collection: "gobernantes", value: { username: gov.username, governor: gov.governor, email: gov.email, civ: gov.civ, civLocked: true, power: gov.power, castleLevel: 1, dragonStage: 0, state: gov.state } });
       const full = { ...gov, id: rec.id };
@@ -1654,8 +1689,10 @@ export default function App() {
         const { error: profileError } = await supabase.from("player_profiles")
           .update(profileSummary(g)).eq("id", g.id);
         if (profileError) throw profileError;
-      } else {
+      } else if (LOCAL_DEV_MODE) {
         await api("records.replace", { collection: "gobernantes", id: g.id, value: { username: g.username, governor: g.governor, email: g.email, civ: g.civ, civLocked: true, power: g.power, castleLevel: g.castleLevel, dragonStage: g.dragonStage, state: g.state } });
+      } else {
+        return;
       }
       dirtyRef.current = false;
       setGovernors(prev => {
@@ -1867,7 +1904,7 @@ export default function App() {
           attacker_id: user.id, defender_id: null,
           attacker: meRef.current?.governor ?? "", defender, x, y, result, loot, losses,
         });
-      } else {
+      } else if (LOCAL_DEV_MODE) {
         await api("records.create", { collection: "batallas", value: { attacker: meRef.current?.governor ?? "", defender, x, y, result, loot, losses, at: Date.now() } });
       }
     } catch { /* historial opcional */ }
@@ -2205,6 +2242,8 @@ function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBu
   toast: { msg: string; err?: boolean } | null;
 }) {
   const privateMode = !!supabase;
+  const localDevMode = LOCAL_DEV_MODE;
+  const blockedMode = PRIVATE_ACCOUNTS_BLOCKED;
   const [tab, setTab] = useState<"acceder" | "registrarse">("registrarse");
   const [governor, setGovernor] = useState(""); const [username, setUsername] = useState("");
   const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
@@ -2214,10 +2253,11 @@ function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBu
   const validateFounding = () => {
     if (governor.trim().length < 2) return "Escribe un Nombre de Gobernante (mínimo 2 letras).";
     if (!/^[A-Za-z0-9_]{3,24}$/.test(username.trim())) return "El usuario debe tener 3 a 24 caracteres: letras, números o guión bajo, sin espacios.";
-    if (privateMode && governors.some(g => g.username.toLowerCase() === username.trim().toLowerCase())) return "Ese usuario ya gobierna un imperio. Elige otro.";
+    if (governors.some(g => g.username.toLowerCase() === username.trim().toLowerCase())) return "Ese usuario ya gobierna un imperio. Elige otro.";
     return "";
   };
   const register = () => {
+    if (blockedMode) return setError("Primero configura Supabase en Vercel y redeploya.");
     const foundingError = validateFounding();
     if (foundingError) return setError(foundingError);
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError("Escribe un correo válido.");
@@ -2277,11 +2317,32 @@ function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBu
           <p className="text-xs font-black uppercase tracking-[.3em] text-[var(--gold2)]">Fuego y Sangre</p>
           <h1 className="font-display mt-2 text-4xl font-black leading-tight text-white sm:text-5xl">Imperio de Bloques<br /><span className="text-[var(--gold2)]">Reinos Salvajes</span></h1>
           <p className="mt-3 max-w-md text-[var(--bone)]">🐉 Funda tu capital circular, marcha sobre un mapa de 801×801 bloques, saquea aldeas rivales, funda fortalezas y despierta a tu dragón valyrio.</p>
-          <p className="mt-4 inline-block rounded-full border border-[var(--gold)] bg-black/60 px-3 py-1 text-sm font-bold text-[var(--gold2)]">{privateMode ? "🔐 Cuentas privadas · Supabase" : cloud === "cargando" ? "☁️ Guardado: Conectando…" : "☁️ Guardado: Este navegador"}</p>
+          <p className="mt-4 inline-block rounded-full border border-[var(--gold)] bg-black/60 px-3 py-1 text-sm font-bold text-[var(--gold2)]">{privateMode ? "🔐 Cuentas privadas · Supabase" : blockedMode ? "⚠️ Falta configurar Supabase en Vercel" : cloud === "cargando" ? "☁️ Guardado: Conectando…" : "🧪 Desarrollo local · solo localhost"}</p>
           <div className="mt-4"><button className={btnGhost} onClick={() => setShowDeploy(true)}>☁️ Nube / Despliegue</button></div>
         </section>
         <section className={`${panel} rise w-full max-w-md self-center p-5`}>
-          {authRecovery ? (
+          {blockedMode ? (
+            <div className="space-y-3">
+              <h2 className="font-display text-xl font-black">⚠️ Cuentas privadas no activadas</h2>
+              <p className="rounded-lg bg-[#3a0d12] p-3 text-sm font-bold text-red-100">Este despliegue no recibió las variables de Supabase. Por seguridad ya no se muestran cuentas locales viejas ni se puede entrar sin contraseña.</p>
+              <div className="space-y-2">
+                {ENV_DIAGNOSTIC.map(item => (
+                  <p key={item.name} className="flex items-center justify-between gap-3 rounded-lg bg-black/40 p-3 text-sm">
+                    <code className="font-bold text-[var(--gold2)]">{item.name}</code>
+                    <b className={item.ok ? "text-green-300" : "text-red-300"}>{item.ok ? "✅ Detectada" : "❌ Falta o es inválida"}</b>
+                  </p>
+                ))}
+              </div>
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-[var(--muted)]">
+                <li>En Vercel abre tu proyecto y ve a <b>Settings &gt; Environment Variables</b>.</li>
+                <li>Confirma los nombres exactos de arriba, sin comillas y con <b>Production</b> marcado.</li>
+                <li>Ve a <b>Deployments</b>, abre el despliegue más reciente y pulsa <b>Redeploy</b>.</li>
+                <li>Cuando termine, recarga esta página. Debe decir <b>Cuentas privadas · Supabase</b>.</li>
+              </ol>
+              <p className="text-xs text-[var(--muted)]">Las cuentas locales viejas de este navegador fueron retiradas de la pantalla de acceso. Tu cuenta privada de Supabase no se borra.</p>
+              <button className={`${btnBlood} w-full py-3 text-base`} onClick={() => window.location.reload()}>Recargar página</button>
+            </div>
+          ) : authRecovery ? (
             <div className="space-y-3">
               <h2 className="font-display text-xl font-black">🔐 Nueva contraseña</h2>
               <label className="block text-sm font-bold">Nueva contraseña<input className={`${inputCls} mt-1`} type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="new-password" /></label>
@@ -2328,7 +2389,7 @@ function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBu
                           <span className="min-w-0 flex-1"><b className="block truncate">{g.governor}</b><span className="text-sm text-[var(--muted)]">@{g.username} · {civOf(g.civ).name} · 🏰 Nv.{g.castleLevel} · {DRAGON[g.dragonStage] ?? DRAGON[0]}</span></span>
                           <b className="text-[var(--gold2)]">⚡ {fmt(g.power)}</b>
                         </button>))}
-                    <p className="text-xs text-[var(--muted)]">Modo local: configura Supabase en Vercel para activar cuentas privadas.</p>
+                    <p className="text-xs text-[var(--muted)]">🧪 Modo desarrollo local: solo aparece en localhost, nunca en Vercel.</p>
                   </div>
                 )
               ) : (
@@ -2343,7 +2404,7 @@ function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBu
                   {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
                   {authMessage && <p className="rounded-lg bg-black/40 p-2 text-sm font-bold text-[var(--gold2)]">{authMessage}</p>}
                   <button disabled={authBusy} className={`${btnBlood} w-full py-3 text-base`} onClick={register}>{authBusy ? "Creando cuenta…" : "🔥 Crear cuenta y fundar imperio"}</button>
-                  <p className="text-xs text-[var(--muted)]">{privateMode ? "Puede llegarte un correo de confirmación. Tu capital nacerá en un bloque libre del mapa mundial." : "Naces con recursos y tropas suficientes para enviar marchas de inmediato."}</p>
+                  <p className="text-xs text-[var(--muted)]">{privateMode ? "Puede llegarte un correo de confirmación. Tu capital nacerá en un bloque libre del mapa mundial." : localDevMode ? "Modo desarrollo local: esta cuenta solo existe en localhost." : "Configura Supabase en Vercel para registrarte."}</p>
                 </div>
               )}
             </>
@@ -2365,13 +2426,13 @@ function DeployModal({ cloud, close }: { cloud: string; close: () => void }) {
       <div className="flex min-h-full items-center justify-center p-3 pb-8">
         <div className={`${panel} w-full max-w-2xl p-5`}>
           <div className="flex items-start justify-between gap-3"><h2 className="font-display text-xl font-black">☁️ Nube / Despliegue</h2><button className={btnGhost} onClick={close}>✕ Cerrar</button></div>
-          <p className="mt-2 text-sm">Estado actual: <b>{cloud === "conectado" ? `Guardado: ${CLOUD_MODE}` : "Guardado: Local"}</b>. Fase 1: cuentas privadas con Supabase Auth. El perfil público va en player_profiles y tu estado privado en player_states con RLS. Sin variables de entorno, el juego guarda solo en este navegador.</p>
+          <p className="mt-2 text-sm">Estado actual: <b>{CLOUD_MODE}</b>. Fase 1: cuentas privadas con Supabase Auth. El perfil público va en player_profiles y tu estado privado en player_states con RLS. En producción, si faltan variables de entorno, el acceso se bloquea y no se muestran cuentas locales.</p>
           <h3 className="mt-4 font-bold text-[var(--gold2)]">Despliegue propio (GitHub + Vercel + Supabase)</h3>
           <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-[var(--muted)]">
             <li>En Supabase abre SQL Editor y ejecuta completo el SQL de abajo o el archivo supabase.sql del repo.</li>
             <li>En Supabase Authentication configura tu URL de Vercel como Site URL y Redirect URL para confirmación y recuperación de contraseña.</li>
             <li>Sube esta carpeta a GitHub. En la raíz del repo debe quedar package.json.</li>
-            <li>En Vercel deja Framework Vite y las variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY. Cada push a GitHub despliega solo.</li>
+            <li>En Vercel deja Framework Vite. En Settings &gt; Environment Variables confirma VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY con Production marcado, sin comillas. Si las agregas o cambias, redeploya: Vite las incrusta al compilar.</li>
           </ol>
           <label className="mt-4 block text-sm font-bold">SQL completo fase 1 para Supabase
             <textarea ref={sqlRef} readOnly value={SQL_TEXT} rows={12} className={`${inputCls} mt-1 font-mono text-xs`} /></label>

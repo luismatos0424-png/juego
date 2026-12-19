@@ -1,5 +1,25 @@
 # Imperio de Bloques: Reinos Salvajes
 
+## Correccion 1.1: no mas cuentas locales abiertas
+
+Si al cerrar sesion veias una lista con gobernantes como `ext3` y `Luis` y el texto **Modo local**, el despliegue de Vercel no estaba recibiendo las variables de Supabase. Esas no eran sesiones privadas: eran cuentas locales guardadas en ese navegador.
+
+Esta correccion:
+- En produccion nunca muestra la lista local de gobernantes.
+- Retira el guardado local viejo del navegador al cargar.
+- Si faltan variables, bloquea Acceder/Registrarse y muestra cual variable falta.
+- El modo local queda solo para `localhost`.
+- Cerrar sesion cierra la sesion de Supabase en este navegador y limpia la pantalla.
+
+### Arreglar Vercel
+1. Abre tu proyecto en Vercel.
+2. Ve a **Settings > Environment Variables**.
+3. Confirma estos nombres exactos, sin comillas y con **Production** marcado:
+   - `VITE_SUPABASE_URL` con valor tipo `https://TU-PROYECTO.supabase.co`
+   - `VITE_SUPABASE_ANON_KEY` con la clave publishable o anon de Supabase
+4. Si agregaste o cambiaste variables, ve a **Deployments**, abre el despliegue mas reciente y pulsa **Redeploy**. Vite incrusta las variables al compilar, no al abrir la pagina.
+5. Al recargar, el portal debe decir **Cuentas privadas · Supabase** y Acceder debe pedir correo y contrasena.
+
 ## Fase 1: cuentas privadas
 
 Esta version cambia el antiguo reino compartido por cuentas privadas con Supabase Auth.
