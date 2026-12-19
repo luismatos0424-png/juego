@@ -49,8 +49,9 @@ const BUILDING_IMG: Record<string, string> = {
 /* ============================================================
    IMPERIO DE BLOQUES: REINOS SALVAJES
    Despliegue propio: GitHub + Vercel + Supabase.
-   Guardado en la tabla game_records de Supabase usando
-   VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY (publishable).
+   Fase 1: cuentas privadas con Supabase Auth.
+   Perfil publico en player_profiles y estado privado en
+   player_states, protegido por RLS con auth.uid().
    Sin variables de entorno guarda en este navegador.
    Nunca uses la clave secret/service_role en el cliente.
    ============================================================ */
@@ -638,47 +639,132 @@ const ROYAL_QUESTS = [
   { id: "q6", name: "Despierta al Dragón (etapa 1+)", icon: "🐉", reward: { gold: 600 } as Partial<Res> },
 ];
 const FOUND_COST: Res = { wood: 750, clay: 750, iron: 500, food: 750, gold: 0 };
-const SQL_TEXT = `-- Imperio de Bloques: tabla de guardado compartido
+const SQL_TEXT = `-- ============================================================
+-- IMPERIO DE BLOQUES · FASE 1: CUENTAS PRIVADAS
+-- Ejecutar completo en Supabase > SQL Editor > Run
+-- ============================================================
+
 create extension if not exists pgcrypto;
 
-create table if not exists public.game_records (
-  id text primary key default gen_random_uuid()::text,
-  collection text not null check (collection in ('gobernantes', 'batallas')),
-  value jsonb not null,
+-- Perfil publico: lo que otros jugadores podran ver en ranking y mapa.
+-- No guarda recursos, tropas ni estado privado.
+create table if not exists public.player_profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  username text not null check (username ~ '^[A-Za-z0-9_]{3,24}$'),
+  governor text not null check (char_length(governor) between 2 and 40),
+  civ text not null,
+  power bigint not null default 0,
+  castle_level int not null default 1,
+  dragon_stage int not null default 0,
+  capital_x int not null,
+  capital_y int not null,
+  hero_name text not null default 'Heroe sin nombre',
+  hero_level int not null default 1,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
-create index if not exists game_records_collection_idx
-  on public.game_records (collection, created_at);
+create unique index if not exists player_profiles_username_lower_idx
+  on public.player_profiles (lower(username));
+create unique index if not exists player_profiles_capital_idx
+  on public.player_profiles (capital_x, capital_y);
+create index if not exists player_profiles_power_idx
+  on public.player_profiles (power desc);
 
-alter table public.game_records enable row level security;
+-- Estado privado: recursos, tropas, edificios, ciudades y reportes.
+-- Solo el dueno autenticado puede leerlo o cambiarlo.
+create table if not exists public.player_states (
+  player_id uuid primary key references public.player_profiles(id) on delete cascade,
+  state jsonb not null,
+  updated_at timestamptz not null default now()
+);
 
-grant select, insert, update on public.game_records to anon, authenticated;
+-- Historial de batallas. En la fase 2 se usara para PvP real.
+create table if not exists public.battles (
+  id bigint generated always as identity primary key,
+  attacker_id uuid references public.player_profiles(id) on delete set null,
+  defender_id uuid references public.player_profiles(id) on delete set null,
+  attacker text not null default '',
+  defender text not null default '',
+  x int not null default 0,
+  y int not null default 0,
+  result text not null default '',
+  loot jsonb not null default '{}'::jsonb,
+  losses jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
 
-drop policy if exists "game_records lectura" on public.game_records;
-create policy "game_records lectura"
-  on public.game_records for select
+alter table public.player_profiles enable row level security;
+alter table public.player_states enable row level security;
+alter table public.battles enable row level security;
+
+grant select on public.player_profiles to anon, authenticated;
+grant insert, update on public.player_profiles to authenticated;
+grant select, insert, update on public.player_states to authenticated;
+grant select, insert on public.battles to authenticated;
+grant usage, select on sequence public.battles_id_seq to authenticated;
+
+drop policy if exists "perfiles lectura publica" on public.player_profiles;
+create policy "perfiles lectura publica"
+  on public.player_profiles for select
   to anon, authenticated
   using (true);
 
-drop policy if exists "game_records crear" on public.game_records;
-create policy "game_records crear"
-  on public.game_records for insert
-  to anon, authenticated
-  with check (collection in ('gobernantes', 'batallas'));
+drop policy if exists "perfil crear propio" on public.player_profiles;
+create policy "perfil crear propio"
+  on public.player_profiles for insert
+  to authenticated
+  with check (auth.uid() = id);
 
-drop policy if exists "game_records actualizar" on public.game_records;
-create policy "game_records actualizar"
-  on public.game_records for update
-  to anon, authenticated
-  using (collection in ('gobernantes', 'batallas'))
-  with check (collection in ('gobernantes', 'batallas'));
+drop policy if exists "perfil actualizar propio" on public.player_profiles;
+create policy "perfil actualizar propio"
+  on public.player_profiles for update
+  to authenticated
+  using (auth.uid() = id)
+  with check (auth.uid() = id);
 
--- Aviso: es un reino compartido de demostracion.
--- Quien tenga el enlace puede ver y continuar gobernantes.
--- Para cuentas privadas con contrasena hay que activar Supabase Auth
--- y cambiar estas politicas por usuario autenticado.
+drop policy if exists "estado leer propio" on public.player_states;
+create policy "estado leer propio"
+  on public.player_states for select
+  to authenticated
+  using (auth.uid() = player_id);
+
+drop policy if exists "estado crear propio" on public.player_states;
+create policy "estado crear propio"
+  on public.player_states for insert
+  to authenticated
+  with check (auth.uid() = player_id);
+
+drop policy if exists "estado actualizar propio" on public.player_states;
+create policy "estado actualizar propio"
+  on public.player_states for update
+  to authenticated
+  using (auth.uid() = player_id)
+  with check (auth.uid() = player_id);
+
+drop policy if exists "batallas leer autenticados" on public.battles;
+create policy "batallas leer autenticados"
+  on public.battles for select
+  to authenticated
+  using (true);
+
+drop policy if exists "batallas crear propias" on public.battles;
+create policy "batallas crear propias"
+  on public.battles for insert
+  to authenticated
+  with check (auth.uid() = attacker_id);
+
+-- Cerrar el antiguo guardado compartido. No se borran los datos viejos,
+-- pero ya nadie podra leerlos ni cambiarlos desde el navegador.
+do $$
+begin
+  if to_regclass('public.game_records') is not null then
+    execute 'drop policy if exists "game_records lectura" on public.game_records';
+    execute 'drop policy if exists "game_records crear" on public.game_records';
+    execute 'drop policy if exists "game_records actualizar" on public.game_records';
+    execute 'revoke all on public.game_records from anon, authenticated';
+  end if;
+end $$;
 `;
 
 function hash2(x: number, y: number) { let h = (x * 374761393 + y * 668265263) ^ 0x5bf03635; h = (h ^ (h >> 13)) * 1274126177; return Math.abs(h ^ (h >> 16)); }
@@ -1182,7 +1268,7 @@ function seedState(): GameState {
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
 const supabase = SUPABASE_URL && SUPABASE_ANON_KEY ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
-const CLOUD_MODE = supabase ? "Supabase" : "Este navegador";
+const CLOUD_MODE = supabase ? "Supabase privado" : "Este navegador";
 type LocalRecord = { id: string; value: unknown };
 const LOCAL_KEY = "imperio_de_bloques_records_v1";
 function loadLocalRecords(): Record<string, LocalRecord[]> {
@@ -1197,27 +1283,6 @@ function newRecordId() {
 }
 async function api(action: string, args: Record<string, unknown>) {
   const collection = String(args.collection || "");
-  if (supabase) {
-    const table = supabase.from("game_records") as any;
-    if (action === "records.list") {
-      const { data, error } = await table.select("id,value").eq("collection", collection).order("created_at", { ascending: true });
-      if (error) throw new Error(error.message);
-      return { records: data ?? [] };
-    }
-    if (action === "records.create") {
-      const id = newRecordId();
-      const { error } = await table.insert({ id, collection, value: args.value });
-      if (error) throw new Error(error.message);
-      return { id };
-    }
-    if (action === "records.replace") {
-      const id = String(args.id || "");
-      const { error } = await table.upsert({ id, collection, value: args.value, updated_at: new Date().toISOString() });
-      if (error) throw new Error(error.message);
-      return { id };
-    }
-    throw new Error(`Accion no soportada: ${action}`);
-  }
   const all = loadLocalRecords();
   const list = all[collection] ?? [];
   if (action === "records.list") return { records: list };
@@ -1237,6 +1302,59 @@ async function api(action: string, args: Record<string, unknown>) {
   throw new Error(`Accion no soportada: ${action}`);
 }
 
+type AuthUser = { id: string; email: string };
+type FoundingData = { username: string; governor: string; civ: string };
+type PublicProfile = {
+  id: string; username: string; governor: string; civ: string;
+  power: number; castle_level: number; dragon_stage: number;
+  capital_x: number; capital_y: number; hero_name?: string; hero_level?: number;
+};
+function authErrorText(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error || "Error desconocido");
+  const low = msg.toLowerCase();
+  if (low.includes("invalid login credentials")) return "Correo o contraseña incorrectos.";
+  if (low.includes("email not confirmed")) return "Tu correo aún no está confirmado. Revisa tu bandeja de entrada y el spam.";
+  if (low.includes("user already registered") || low.includes("already been registered")) return "Ese correo ya tiene una cuenta. Entra desde Acceder o recupera tu contraseña.";
+  if (low.includes("password should be") || low.includes("weak password")) return "La contraseña es muy débil. Usa al menos 8 caracteres.";
+  if (low.includes("rate limit") || low.includes("too many")) return "Demasiados intentos seguidos. Espera un minuto y vuelve a probar.";
+  if (low.includes("player_profiles") || low.includes("player_states") || low.includes("schema cache")) return "Falta ejecutar el SQL de la fase 1 en Supabase o la tabla aún no se refrescó. Ejecuta supabase.sql completo y recarga.";
+  if (low.includes("duplicate key") && low.includes("username")) return "Ese usuario ya gobierna un imperio. Elige otro usuario.";
+  return msg;
+}
+function publicGovernor(p: PublicProfile): Governor {
+  const state = seedState();
+  state.resources = emptyRes();
+  state.troops = {};
+  state.villages = [{ id: `capital-${p.id}`, name: `Capital de ${p.governor}`, x: p.capital_x, y: p.capital_y }];
+  state.activeVillage = state.villages[0].id;
+  state.hero.name = p.hero_name || "Héroe sin nombre";
+  state.hero.level = p.hero_level || 1;
+  return {
+    id: p.id, username: p.username, governor: p.governor, email: "", civ: p.civ,
+    civLocked: true, power: Number(p.power || 0), castleLevel: p.castle_level || 1,
+    dragonStage: p.dragon_stage || 0, state,
+  };
+}
+function profileSummary(g: Governor) {
+  const capital = g.state.villages[0] ?? { x: 0, y: 0 };
+  return {
+    governor: g.governor, civ: g.civ, power: Math.floor(g.power),
+    castle_level: g.castleLevel, dragon_stage: g.dragonStage,
+    capital_x: capital.x, capital_y: capital.y,
+    hero_name: g.state.hero?.name ?? "Héroe sin nombre",
+    hero_level: g.state.hero?.level ?? 1,
+    updated_at: new Date().toISOString(),
+  };
+}
+function randomCapitalCoords() {
+  let x = 0; let y = 0;
+  while (Math.abs(x) < 25 && Math.abs(y) < 25) {
+    x = Math.floor(Math.random() * 701) - 350;
+    y = Math.floor(Math.random() * 701) - 350;
+  }
+  return { x, y };
+}
+
 const btn = "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2 font-bold text-sm transition active:scale-95 disabled:opacity-40";
 const btnBlood = `${btn} bg-[var(--blood)] text-white hover:bg-[var(--blood2)] border border-[#ff8a7a55]`;
 const btnGold = `${btn} bg-[var(--gold)] text-black hover:bg-[var(--gold2)]`;
@@ -1253,6 +1371,11 @@ export default function App() {
   const [cloud, setCloud] = useState<"cargando" | "conectado" | "local">("cargando");
   const [governors, setGovernors] = useState<Governor[]>([]);
   const [me, setMe] = useState<Governor | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [needsProfile, setNeedsProfile] = useState(false);
+  const [authRecovery, setAuthRecovery] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
   const [view, setView] = useState("capital");
   const [mapFocus, setMapFocus] = useState<{ x: number; y: number; n: number } | null>(null);
   const goView = (v: string, x?: number, y?: number) => {
@@ -1267,6 +1390,8 @@ export default function App() {
   const meRef = useRef<Governor | null>(null);
   const dirtyRef = useRef(false);
   const toastTimer = useRef<number>(0);
+  const authUserRef = useRef<AuthUser | null>(null);
+  const loadingEmpireRef = useRef<string | null>(null);
 
   const showToast = (msg: string, err = false) => {
     setToast({ msg, err }); window.clearTimeout(toastTimer.current);
@@ -1274,15 +1399,238 @@ export default function App() {
   };
 
   useEffect(() => { stateRef.current = me?.state ?? null; meRef.current = me; }, [me]);
+  useEffect(() => { authUserRef.current = authUser; }, [authUser]);
 
   const loadGovernors = async () => {
     try {
+      if (supabase) {
+        const { data, error } = await supabase
+          .from("player_profiles")
+          .select("id,username,governor,civ,power,castle_level,dragon_stage,capital_x,capital_y,hero_name,hero_level")
+          .order("power", { ascending: false })
+          .limit(200);
+        if (error) throw error;
+        const list = ((data ?? []) as PublicProfile[]).map(publicGovernor);
+        setGovernors(list); setCloud("conectado"); return list;
+      }
       const data = await api("records.list", { collection: "gobernantes" });
       const list: Governor[] = (data.records ?? []).map((r: { id: string; value: Governor }) => ({ ...r.value, id: r.id, state: normalizeState(r.value.state) }));
-      setGovernors(list); setCloud("conectado"); return list;
+      setGovernors(list); setCloud("local"); return list;
     } catch { setCloud("local"); return []; }
   };
-  useEffect(() => { loadGovernors(); }, []);
+
+  const createProfileForUser = async (user: AuthUser, founding: FoundingData): Promise<Governor> => {
+    if (!supabase) throw new Error("Supabase no está configurado.");
+    const username = founding.username.trim();
+    const governor = founding.governor.trim();
+    const civ = CIVS.some(c => c.id === founding.civ) ? founding.civ : CIVS[0].id;
+    if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) throw new Error("El usuario debe tener 3 a 24 caracteres: letras, números o guión bajo.");
+    if (governor.length < 2) throw new Error("Escribe un Nombre de Gobernante (mínimo 2 letras).");
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const coords = randomCapitalCoords();
+      const state = seedState();
+      state.villages = [{ id: "v1", name: "Capital de Obsidiana", x: coords.x, y: coords.y }];
+      state.activeVillage = "v1";
+      const gov: Governor = {
+        id: user.id, username, governor, email: user.email, civ, civLocked: true,
+        power: powerOf(state, civOf(civ)), castleLevel: 1, dragonStage: 0, state,
+      };
+      const { error } = await supabase.from("player_profiles").insert({
+        id: user.id, username, ...profileSummary(gov),
+      });
+      if (error) {
+        const msg = error.message.toLowerCase();
+        if (msg.includes("capital") || msg.includes("player_profiles_capital")) continue;
+        throw new Error(authErrorText(error));
+      }
+      const { error: stateError } = await supabase.from("player_states").insert({ player_id: user.id, state });
+      if (stateError) throw new Error(authErrorText(stateError));
+      return gov;
+    }
+    throw new Error("No se encontró un bloque libre para tu capital. Inténtalo otra vez.");
+  };
+
+  const loadMyEmpire = async (user: AuthUser, metadata: Record<string, unknown> = {}) => {
+    if (!supabase || loadingEmpireRef.current === user.id) return;
+    loadingEmpireRef.current = user.id;
+    setAuthBusy(true);
+    try {
+      const { data: profile, error } = await supabase
+        .from("player_profiles")
+        .select("id,username,governor,civ,power,castle_level,dragon_stage,capital_x,capital_y,hero_name,hero_level")
+        .eq("id", user.id)
+        .maybeSingle();
+      if (error) throw error;
+      if (!profile) {
+        const founding: FoundingData = {
+          username: String(metadata.username ?? ""),
+          governor: String(metadata.governor ?? ""),
+          civ: String(metadata.civ ?? "valyrios"),
+        };
+        if (founding.username && founding.governor) {
+          try {
+            const gov = await createProfileForUser(user, founding);
+            setMe(gov); setNeedsProfile(false); setAuthMessage("");
+            setGovernors(prev => [...prev.filter(g => g.id !== gov.id), { ...gov, email: "" }]);
+            showToast(`🐉 Imperio fundado en (${gov.state.villages[0].x}|${gov.state.villages[0].y})`);
+            return;
+          } catch (e) {
+            setNeedsProfile(true);
+            setAuthMessage(authErrorText(e));
+            return;
+          }
+        }
+        setNeedsProfile(true);
+        setAuthMessage("Tu cuenta ya existe. Ahora funda tu imperio eligiendo gobernante, usuario y civilización.");
+        return;
+      }
+      const p = profile as PublicProfile;
+      const { data: stateRow, error: stateError } = await supabase
+        .from("player_states")
+        .select("state")
+        .eq("player_id", user.id)
+        .maybeSingle();
+      if (stateError) throw stateError;
+      let state: GameState;
+      if (stateRow?.state) {
+        state = normalizeState(stateRow.state as GameState);
+      } else {
+        state = seedState();
+        state.villages = [{ id: "v1", name: "Capital de Obsidiana", x: p.capital_x, y: p.capital_y }];
+        state.activeVillage = "v1";
+        const { error: insertError } = await supabase.from("player_states").insert({ player_id: user.id, state });
+        if (insertError) throw insertError;
+      }
+      const gov: Governor = {
+        id: p.id, username: p.username, governor: p.governor, email: user.email, civ: p.civ,
+        civLocked: true, power: powerOf(state, civOf(p.civ)), castleLevel: castleLevel(state),
+        dragonStage: state.dragonStage, state,
+      };
+      setMe(gov); setNeedsProfile(false); setAuthMessage(""); setCloud("conectado");
+      setGovernors(prev => [...prev.filter(g => g.id !== gov.id), { ...gov, email: "" }]);
+    } catch (e) {
+      setAuthMessage(authErrorText(e));
+      setCloud("local");
+    } finally {
+      loadingEmpireRef.current = null;
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSession = async (session: any, event?: string) => {
+    const user = session?.user;
+    if (!user) {
+      setAuthUser(null); setMe(null); setNeedsProfile(false); setAuthRecovery(false);
+      void loadGovernors();
+      return;
+    }
+    const au: AuthUser = { id: user.id, email: user.email ?? "" };
+    setAuthUser(au);
+    if (event === "PASSWORD_RECOVERY") {
+      setAuthRecovery(true); setMe(null);
+      setAuthMessage("Escribe tu nueva contraseña para recuperar tu cuenta.");
+      return;
+    }
+    await loadMyEmpire(au, (user.user_metadata ?? {}) as Record<string, unknown>);
+  };
+
+  useEffect(() => {
+    void loadGovernors();
+    if (!supabase) { setCloud("local"); return; }
+    let alive = true;
+    supabase.auth.getSession().then(({ data }) => { if (alive) void handleSession(data.session); });
+    const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
+      window.setTimeout(() => { if (alive) void handleSession(session, event); }, 0);
+    });
+    return () => { alive = false; listener.subscription.unsubscribe(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const loginPrivate = async (email: string, password: string) => {
+    if (!supabase) return;
+    setAuthBusy(true); setAuthMessage("");
+    const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+    setAuthBusy(false);
+    if (error) setAuthMessage(authErrorText(error));
+  };
+  const registerPrivate = async (founding: FoundingData & { email: string; password: string }) => {
+    if (!supabase) return;
+    setAuthBusy(true); setAuthMessage("");
+    const { data, error } = await supabase.auth.signUp({
+      email: founding.email.trim(),
+      password: founding.password,
+      options: {
+        data: { username: founding.username.trim(), governor: founding.governor.trim(), civ: founding.civ },
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    setAuthBusy(false);
+    if (error) { setAuthMessage(authErrorText(error)); return; }
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      setAuthMessage("Ese correo ya tiene una cuenta. Entra desde Acceder o recupera tu contraseña.");
+      return;
+    }
+    if (!data.session) {
+      setAuthMessage("Cuenta creada. Revisa tu correo y confirma tu cuenta; luego vuelve aquí y entra desde Acceder. Tu gobernante y civilización ya quedaron guardados.");
+    } else {
+      setAuthMessage("Cuenta creada. Fundando tu imperio…");
+    }
+  };
+  const completeProfile = async (founding: FoundingData) => {
+    if (!authUser) return;
+    setAuthBusy(true); setAuthMessage("");
+    try {
+      const gov = await createProfileForUser(authUser, founding);
+      setMe(gov); setNeedsProfile(false);
+      setGovernors(prev => [...prev.filter(g => g.id !== gov.id), { ...gov, email: "" }]);
+      showToast(`🐉 Imperio fundado en (${gov.state.villages[0].x}|${gov.state.villages[0].y})`);
+    } catch (e) {
+      setAuthMessage(authErrorText(e));
+    } finally { setAuthBusy(false); }
+  };
+  const resetPassword = async (email: string) => {
+    if (!supabase) return;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
+      setAuthMessage("Escribe primero tu correo para enviarte la recuperación.");
+      return;
+    }
+    setAuthBusy(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
+    setAuthBusy(false);
+    setAuthMessage(error ? authErrorText(error) : "Si ese correo tiene cuenta, te enviamos un enlace para crear una contraseña nueva.");
+  };
+  const updatePassword = async (password: string) => {
+    if (!supabase || !authUser) return;
+    setAuthBusy(true); setAuthMessage("");
+    const { error } = await supabase.auth.updateUser({ password });
+    setAuthBusy(false);
+    if (error) { setAuthMessage(authErrorText(error)); return; }
+    setAuthRecovery(false);
+    showToast("🔐 Contraseña actualizada");
+    await loadMyEmpire(authUser);
+  };
+  const logout = async () => {
+    await saveCloud();
+    if (supabase) await supabase.auth.signOut();
+    setMe(null); setAuthUser(null); setNeedsProfile(false); setAuthRecovery(false); setAuthMessage("");
+    void loadGovernors();
+  };
+  const enterLocal = (g: Governor) => {
+    setMe({ ...g, state: normalizeState(structuredClone(g.state)) });
+    setView("capital");
+    showToast(`👑 Bienvenido, ${g.governor}`);
+  };
+  const registerLocal = async (gov: Governor) => {
+    try {
+      const rec = await api("records.create", { collection: "gobernantes", value: { username: gov.username, governor: gov.governor, email: gov.email, civ: gov.civ, civLocked: true, power: gov.power, castleLevel: 1, dragonStage: 0, state: gov.state } });
+      const full = { ...gov, id: rec.id };
+      setGovernors(prev => [...prev, full]); setMe(full);
+      showToast("🐉 Imperio fundado en este navegador");
+    } catch {
+      setMe(gov);
+      showToast("🐉 Imperio fundado en modo local");
+    }
+  };
 
   const setState = (fn: (s: GameState) => GameState) => {
     setMe(prev => {
@@ -1294,10 +1642,26 @@ export default function App() {
   };
 
   const saveCloud = async () => {
-    const g = meRef.current; if (!g || cloud !== "conectado" || g.id.startsWith("local-")) return;
+    const g = meRef.current; if (!g) return;
     try {
-      await api("records.replace", { collection: "gobernantes", id: g.id, value: { username: g.username, governor: g.governor, email: g.email, civ: g.civ, civLocked: true, power: g.power, castleLevel: g.castleLevel, dragonStage: g.dragonStage, state: g.state } });
+      if (supabase) {
+        const user = authUserRef.current;
+        if (!user || user.id !== g.id) return;
+        const { error: stateError } = await supabase.from("player_states").upsert({
+          player_id: g.id, state: g.state, updated_at: new Date().toISOString(),
+        });
+        if (stateError) throw stateError;
+        const { error: profileError } = await supabase.from("player_profiles")
+          .update(profileSummary(g)).eq("id", g.id);
+        if (profileError) throw profileError;
+      } else {
+        await api("records.replace", { collection: "gobernantes", id: g.id, value: { username: g.username, governor: g.governor, email: g.email, civ: g.civ, civLocked: true, power: g.power, castleLevel: g.castleLevel, dragonStage: g.dragonStage, state: g.state } });
+      }
       dirtyRef.current = false;
+      setGovernors(prev => {
+        const pub = { ...g, email: supabase ? "" : g.email };
+        return prev.some(x => x.id === g.id) ? prev.map(x => x.id === g.id ? pub : x) : [...prev, pub];
+      });
     } catch { /* se reintenta en el siguiente guardado */ }
   };
   useEffect(() => {
@@ -1495,8 +1859,18 @@ export default function App() {
   }, []);
 
   const recordBattle = async (defender: string, x: number, y: number, result: string, loot: Res, losses: Record<string, number>) => {
-    if (cloud !== "conectado") return;
-    try { await api("records.create", { collection: "batallas", value: { attacker: meRef.current?.governor ?? "", defender, x, y, result, loot, losses, at: Date.now() } }); } catch { /* historial opcional */ }
+    try {
+      if (supabase) {
+        const user = authUserRef.current;
+        if (!user) return;
+        await supabase.from("battles").insert({
+          attacker_id: user.id, defender_id: null,
+          attacker: meRef.current?.governor ?? "", defender, x, y, result, loot, losses,
+        });
+      } else {
+        await api("records.create", { collection: "batallas", value: { attacker: meRef.current?.governor ?? "", defender, x, y, result, loot, losses, at: Date.now() } });
+      }
+    } catch { /* historial opcional */ }
   };
 
   const resolveMarches = () => {
@@ -1626,18 +2000,11 @@ export default function App() {
 
   if (!me) return (
     <Shell>
-      <Portal cloud={cloud} governors={governors} onEnter={g => { setMe({ ...g, state: normalizeState(structuredClone(g.state)) }); setView("capital"); showToast(`👑 Bienvenido, ${g.governor} · tropas migradas a las nuevas legiones`); }}
-        onRegister={async (gov) => {
-          if (cloud === "conectado") {
-            try {
-              const rec = await api("records.create", { collection: "gobernantes", value: { username: gov.username, governor: gov.governor, email: gov.email, civ: gov.civ, civLocked: true, power: gov.power, castleLevel: 1, dragonStage: 0, state: gov.state }, idempotency_key: `gov-${gov.username.toLowerCase()}-${Date.now()}` });
-              const full = { ...gov, id: rec.id };
-              setGovernors(prev => [...prev, full]); setMe(full); showToast("🐉 Imperio fundado y guardado en la nube");
-              return;
-            } catch (e) { showToast(`Guardado no disponible (${e instanceof Error ? e.message : "error"}). Sigues en modo local.`, true); }
-          }
-          setMe(gov); showToast("🐉 Imperio fundado en modo local");
-        }} toast={toast} />
+      <Portal cloud={cloud} governors={governors} authUser={authUser} needsProfile={needsProfile}
+        authRecovery={authRecovery} authBusy={authBusy} authMessage={authMessage}
+        onLogin={loginPrivate} onRegister={registerPrivate} onCompleteProfile={completeProfile}
+        onResetPassword={resetPassword} onUpdatePassword={updatePassword} onLogout={logout}
+        onLocalEnter={enterLocal} onLocalRegister={registerLocal} toast={toast} />
     </Shell>
   );
 
@@ -1686,7 +2053,7 @@ export default function App() {
           <div className="ml-auto flex flex-wrap items-center gap-2 text-sm">
             <span className={`rounded-full border px-2 py-1 text-xs font-bold ${cloud === "conectado" ? "border-green-700 text-green-300" : "border-[var(--line)] text-[var(--muted)]"}`}>{cloud === "conectado" ? `☁️ Guardado: ${CLOUD_MODE}` : "☁️ Guardado: Local"}</span>
             <span className="rounded-full border border-[var(--line)] px-2 py-1 text-xs">{civ.icon} {me.governor} · {civ.name} 🔒</span>
-            <button className={btnGhost} onClick={() => { saveCloud(); setMe(null); loadGovernors(); }}>Cerrar Sesión</button>
+            <button className={btnGhost} onClick={() => { void logout(); }}>Cerrar Sesión</button>
           </div>
         </div>
         <div className="mx-auto hidden max-w-7xl flex-wrap gap-1 px-3 pb-2 lg:flex">
@@ -1824,20 +2191,82 @@ function Embers() {
 }
 
 /* ================= PORTAL ================= */
-function Portal({ cloud, governors, onEnter, onRegister, toast }: { cloud: string; governors: Governor[]; onEnter: (g: Governor) => void; onRegister: (g: Governor) => void; toast: { msg: string; err?: boolean } | null }) {
+function Portal({ cloud, governors, authUser, needsProfile, authRecovery, authBusy, authMessage, onLogin, onRegister, onCompleteProfile, onResetPassword, onUpdatePassword, onLogout, onLocalEnter, onLocalRegister, toast }: {
+  cloud: string; governors: Governor[]; authUser: AuthUser | null; needsProfile: boolean;
+  authRecovery: boolean; authBusy: boolean; authMessage: string;
+  onLogin: (email: string, password: string) => void;
+  onRegister: (data: FoundingData & { email: string; password: string }) => void;
+  onCompleteProfile: (data: FoundingData) => void;
+  onResetPassword: (email: string) => void;
+  onUpdatePassword: (password: string) => void;
+  onLogout: () => void;
+  onLocalEnter: (g: Governor) => void;
+  onLocalRegister: (g: Governor) => void;
+  toast: { msg: string; err?: boolean } | null;
+}) {
+  const privateMode = !!supabase;
   const [tab, setTab] = useState<"acceder" | "registrarse">("registrarse");
   const [governor, setGovernor] = useState(""); const [username, setUsername] = useState("");
-  const [email, setEmail] = useState(""); const [civId, setCivId] = useState("valyrios");
+  const [email, setEmail] = useState(""); const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState(""); const [civId, setCivId] = useState("valyrios");
   const [error, setError] = useState(""); const [showDeploy, setShowDeploy] = useState(false);
-  const register = () => {
-    if (governor.trim().length < 2) return setError("Escribe un Nombre de Gobernante (mínimo 2 letras).");
-    if (username.trim().length < 3) return setError("El Usuario debe tener al menos 3 caracteres.");
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError("Escribe un correo válido.");
-    if (governors.some(g => g.username.toLowerCase() === username.trim().toLowerCase())) return setError("Ese usuario ya gobierna un imperio. Elige otro o entra desde Acceder.");
-    setError("");
-    const state = seedState();
-    onRegister({ id: `local-${Date.now()}`, username: username.trim(), governor: governor.trim(), email: email.trim(), civ: civId, civLocked: true, power: powerOf(state, civOf(civId)), castleLevel: 1, dragonStage: 0, state });
+
+  const validateFounding = () => {
+    if (governor.trim().length < 2) return "Escribe un Nombre de Gobernante (mínimo 2 letras).";
+    if (!/^[A-Za-z0-9_]{3,24}$/.test(username.trim())) return "El usuario debe tener 3 a 24 caracteres: letras, números o guión bajo, sin espacios.";
+    if (privateMode && governors.some(g => g.username.toLowerCase() === username.trim().toLowerCase())) return "Ese usuario ya gobierna un imperio. Elige otro.";
+    return "";
   };
+  const register = () => {
+    const foundingError = validateFounding();
+    if (foundingError) return setError(foundingError);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError("Escribe un correo válido.");
+    setError("");
+    if (privateMode) {
+      if (password.length < 8) return setError("La contraseña debe tener al menos 8 caracteres.");
+      if (password !== password2) return setError("Las contraseñas no coinciden.");
+      onRegister({ username: username.trim(), governor: governor.trim(), civ: civId, email: email.trim(), password });
+      return;
+    }
+    const state = seedState();
+    onLocalRegister({ id: `local-${Date.now()}`, username: username.trim(), governor: governor.trim(), email: email.trim(), civ: civId, civLocked: true, power: powerOf(state, civOf(civId)), castleLevel: 1, dragonStage: 0, state });
+  };
+  const login = () => {
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) return setError("Escribe tu correo.");
+    if (!password) return setError("Escribe tu contraseña.");
+    setError("");
+    onLogin(email.trim(), password);
+  };
+  const complete = () => {
+    const foundingError = validateFounding();
+    if (foundingError) return setError(foundingError);
+    setError("");
+    onCompleteProfile({ username: username.trim(), governor: governor.trim(), civ: civId });
+  };
+  const changePassword = () => {
+    if (password.length < 8) return setError("La contraseña debe tener al menos 8 caracteres.");
+    if (password !== password2) return setError("Las contraseñas no coinciden.");
+    setError("");
+    onUpdatePassword(password);
+  };
+  const civPicker = (
+    <div>
+      <p className="mb-2 text-sm font-bold">Civilización permanente 🔒 <span className="font-normal text-[var(--muted)]">(no se puede cambiar después)</span></p>
+      <div className="grid grid-cols-2 gap-2">
+        {CIVS.map(c => (
+          <button type="button" key={c.id} onClick={() => setCivId(c.id)} className={`rounded-xl border p-2 text-left ${civId === c.id ? "border-[var(--gold)] bg-[#c9a22722]" : "border-[var(--line)] bg-black/40"}`}>
+            <b>{c.icon} {c.name}</b><span className="block text-xs text-[var(--muted)]">{c.desc}</span>
+          </button>))}
+      </div>
+    </div>
+  );
+  const foundingFields = (
+    <>
+      <label className="block text-sm font-bold">Nombre de Gobernante<input className={`${inputCls} mt-1`} value={governor} onChange={e => setGovernor(e.target.value)} placeholder="Ej.: Rhaenyra la Cruel" autoComplete="nickname" /></label>
+      <label className="block text-sm font-bold">Usuario único<input className={`${inputCls} mt-1`} value={username} onChange={e => setUsername(e.target.value.replace(/\s/g, ""))} placeholder="Ej.: rhaenyra_1" autoComplete="username" /></label>
+    </>
+  );
+
   return (
     <div className="relative min-h-screen">
       <Embers />
@@ -1848,44 +2277,76 @@ function Portal({ cloud, governors, onEnter, onRegister, toast }: { cloud: strin
           <p className="text-xs font-black uppercase tracking-[.3em] text-[var(--gold2)]">Fuego y Sangre</p>
           <h1 className="font-display mt-2 text-4xl font-black leading-tight text-white sm:text-5xl">Imperio de Bloques<br /><span className="text-[var(--gold2)]">Reinos Salvajes</span></h1>
           <p className="mt-3 max-w-md text-[var(--bone)]">🐉 Funda tu capital circular, marcha sobre un mapa de 801×801 bloques, saquea aldeas rivales, funda fortalezas y despierta a tu dragón valyrio.</p>
-          <p className="mt-4 inline-block rounded-full border border-[var(--gold)] bg-black/60 px-3 py-1 text-sm font-bold text-[var(--gold2)]">{cloud === "conectado" ? `☁️ Guardado: ${CLOUD_MODE}` : cloud === "cargando" ? "☁️ Guardado: Conectando…" : "☁️ Guardado: Local"}</p>
+          <p className="mt-4 inline-block rounded-full border border-[var(--gold)] bg-black/60 px-3 py-1 text-sm font-bold text-[var(--gold2)]">{privateMode ? "🔐 Cuentas privadas · Supabase" : cloud === "cargando" ? "☁️ Guardado: Conectando…" : "☁️ Guardado: Este navegador"}</p>
           <div className="mt-4"><button className={btnGhost} onClick={() => setShowDeploy(true)}>☁️ Nube / Despliegue</button></div>
         </section>
         <section className={`${panel} rise w-full max-w-md self-center p-5`}>
-          <div className="mb-4 grid grid-cols-2 gap-2" role="tablist" aria-label="Acceso">
-            <button role="tab" aria-selected={tab === "acceder"} className={tab === "acceder" ? btnBlood : btnGhost} onClick={() => setTab("acceder")}>⚔️ Acceder</button>
-            <button role="tab" aria-selected={tab === "registrarse"} className={tab === "registrarse" ? btnBlood : btnGhost} onClick={() => setTab("registrarse")}>👑 Registrarse</button>
-          </div>
-          {tab === "acceder" ? (
+          {authRecovery ? (
             <div className="space-y-3">
-              {governors.length === 0
-                ? <p className="rounded-lg bg-black/40 p-3 text-sm text-[var(--muted)]">{cloud === "cargando" ? "Buscando imperios guardados…" : "Aún no hay imperios guardados en la nube. Regístrate para fundar el primero."}</p>
-                : governors.map(g => (
-                  <button key={g.id} onClick={() => onEnter(g)} className="flex w-full items-center gap-3 rounded-xl border border-[var(--line)] bg-black/40 p-3 text-left hover:border-[var(--gold)]">
-                    <span className="text-2xl">{civOf(g.civ).icon}</span>
-                    <span className="min-w-0 flex-1"><b className="block truncate">{g.governor}</b><span className="text-sm text-[var(--muted)]">@{g.username} · {civOf(g.civ).name} · 🏰 Nv.{g.castleLevel} · {DRAGON[g.dragonStage] ?? DRAGON[0]}</span></span>
-                    <b className="text-[var(--gold2)]">⚡ {fmt(g.power)}</b>
-                  </button>))}
-              <p className="text-xs text-[var(--muted)]">Este reino es compartido: quien abre el enlace ve los imperios guardados y puede continuarlos.</p>
+              <h2 className="font-display text-xl font-black">🔐 Nueva contraseña</h2>
+              <label className="block text-sm font-bold">Nueva contraseña<input className={`${inputCls} mt-1`} type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="new-password" /></label>
+              <label className="block text-sm font-bold">Repetir contraseña<input className={`${inputCls} mt-1`} type="password" value={password2} onChange={e => setPassword2(e.target.value)} autoComplete="new-password" /></label>
+              {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
+              {authMessage && <p className="rounded-lg bg-black/40 p-2 text-sm font-bold text-[var(--gold2)]">{authMessage}</p>}
+              <button disabled={authBusy} className={`${btnBlood} w-full py-3 text-base`} onClick={changePassword}>{authBusy ? "Guardando…" : "Guardar contraseña y entrar"}</button>
+            </div>
+          ) : authUser && needsProfile ? (
+            <div className="space-y-3">
+              <h2 className="font-display text-xl font-black">👑 Funda tu imperio</h2>
+              <p className="rounded-lg bg-black/40 p-3 text-sm text-[var(--muted)]">Sesión iniciada como <b className="text-[var(--bone)]">{authUser.email}</b>. Elige tu identidad permanente en el reino.</p>
+              {foundingFields}
+              {civPicker}
+              {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
+              {authMessage && <p className="rounded-lg bg-black/40 p-2 text-sm font-bold text-[var(--gold2)]">{authMessage}</p>}
+              <button disabled={authBusy} className={`${btnBlood} w-full py-3 text-base`} onClick={complete}>{authBusy ? "Fundando…" : "🔥 Fundar mi Imperio"}</button>
+              <button disabled={authBusy} className={`${btnGhost} w-full`} onClick={onLogout}>Cerrar sesión</button>
             </div>
           ) : (
-            <div className="space-y-3">
-              <label className="block text-sm font-bold">Nombre de Gobernante<input className={`${inputCls} mt-1`} value={governor} onChange={e => setGovernor(e.target.value)} placeholder="Ej.: Rhaenyra la Cruel" /></label>
-              <label className="block text-sm font-bold">Usuario<input className={`${inputCls} mt-1`} value={username} onChange={e => setUsername(e.target.value)} placeholder="Ej.: rhaenyra_1" /></label>
-              <label className="block text-sm font-bold">Correo<input className={`${inputCls} mt-1`} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.es" /></label>
-              <div>
-                <p className="mb-2 text-sm font-bold">Civilización permanente 🔒 <span className="font-normal text-[var(--muted)]">(civLocked: no se puede cambiar después)</span></p>
-                <div className="grid grid-cols-2 gap-2">
-                  {CIVS.map(c => (
-                    <button key={c.id} onClick={() => setCivId(c.id)} className={`rounded-xl border p-2 text-left ${civId === c.id ? "border-[var(--gold)] bg-[#c9a22722]" : "border-[var(--line)] bg-black/40"}`}>
-                      <b>{c.icon} {c.name}</b><span className="block text-xs text-[var(--muted)]">{c.desc}</span>
-                    </button>))}
-                </div>
+            <>
+              <div className="mb-4 grid grid-cols-2 gap-2" role="tablist" aria-label="Acceso">
+                <button role="tab" aria-selected={tab === "acceder"} className={tab === "acceder" ? btnBlood : btnGhost} onClick={() => { setTab("acceder"); setError(""); }}>⚔️ Acceder</button>
+                <button role="tab" aria-selected={tab === "registrarse"} className={tab === "registrarse" ? btnBlood : btnGhost} onClick={() => { setTab("registrarse"); setError(""); }}>👑 Registrarse</button>
               </div>
-              {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
-              <button className={`${btnBlood} w-full py-3 text-base`} onClick={register}>🔥 Fundar mi Imperio</button>
-              <p className="text-xs text-[var(--muted)]">Naces con recursos y tropas suficientes para enviar marchas de inmediato.</p>
-            </div>
+              {tab === "acceder" ? (
+                privateMode ? (
+                  <div className="space-y-3">
+                    <label className="block text-sm font-bold">Correo<input className={`${inputCls} mt-1`} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.es" autoComplete="email" /></label>
+                    <label className="block text-sm font-bold">Contraseña<input className={`${inputCls} mt-1`} type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Tu contraseña" autoComplete="current-password" onKeyDown={e => { if (e.key === "Enter") login(); }} /></label>
+                    {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
+                    {authMessage && <p className="rounded-lg bg-black/40 p-2 text-sm font-bold text-[var(--gold2)]">{authMessage}</p>}
+                    <button disabled={authBusy} className={`${btnBlood} w-full py-3 text-base`} onClick={login}>{authBusy ? "Entrando…" : "⚔️ Entrar a mi imperio"}</button>
+                    <button disabled={authBusy} className="w-full text-sm font-bold text-[var(--gold2)] underline" onClick={() => onResetPassword(email)}>Olvidé mi contraseña</button>
+                    <p className="text-xs text-[var(--muted)]">🔐 Solo tú puedes entrar a tu imperio. Otros jugadores verán tu perfil público, no tus recursos ni tropas.</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {governors.length === 0
+                      ? <p className="rounded-lg bg-black/40 p-3 text-sm text-[var(--muted)]">Aún no hay imperios en este navegador. Regístrate para fundar el primero.</p>
+                      : governors.map(g => (
+                        <button key={g.id} onClick={() => onLocalEnter(g)} className="flex w-full items-center gap-3 rounded-xl border border-[var(--line)] bg-black/40 p-3 text-left hover:border-[var(--gold)]">
+                          <span className="text-2xl">{civOf(g.civ).icon}</span>
+                          <span className="min-w-0 flex-1"><b className="block truncate">{g.governor}</b><span className="text-sm text-[var(--muted)]">@{g.username} · {civOf(g.civ).name} · 🏰 Nv.{g.castleLevel} · {DRAGON[g.dragonStage] ?? DRAGON[0]}</span></span>
+                          <b className="text-[var(--gold2)]">⚡ {fmt(g.power)}</b>
+                        </button>))}
+                    <p className="text-xs text-[var(--muted)]">Modo local: configura Supabase en Vercel para activar cuentas privadas.</p>
+                  </div>
+                )
+              ) : (
+                <div className="space-y-3">
+                  {foundingFields}
+                  <label className="block text-sm font-bold">Correo<input className={`${inputCls} mt-1`} type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="tu@correo.es" autoComplete="email" /></label>
+                  {privateMode && <>
+                    <label className="block text-sm font-bold">Contraseña<input className={`${inputCls} mt-1`} type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="Mínimo 8 caracteres" autoComplete="new-password" /></label>
+                    <label className="block text-sm font-bold">Repetir contraseña<input className={`${inputCls} mt-1`} type="password" value={password2} onChange={e => setPassword2(e.target.value)} placeholder="Repite tu contraseña" autoComplete="new-password" /></label>
+                  </>}
+                  {civPicker}
+                  {error && <p className="rounded-lg bg-[#3a0d12] p-2 text-sm font-bold text-red-200">{error}</p>}
+                  {authMessage && <p className="rounded-lg bg-black/40 p-2 text-sm font-bold text-[var(--gold2)]">{authMessage}</p>}
+                  <button disabled={authBusy} className={`${btnBlood} w-full py-3 text-base`} onClick={register}>{authBusy ? "Creando cuenta…" : "🔥 Crear cuenta y fundar imperio"}</button>
+                  <p className="text-xs text-[var(--muted)]">{privateMode ? "Puede llegarte un correo de confirmación. Tu capital nacerá en un bloque libre del mapa mundial." : "Naces con recursos y tropas suficientes para enviar marchas de inmediato."}</p>
+                </div>
+              )}
+            </>
           )}
         </section>
       </div>
@@ -1904,15 +2365,15 @@ function DeployModal({ cloud, close }: { cloud: string; close: () => void }) {
       <div className="flex min-h-full items-center justify-center p-3 pb-8">
         <div className={`${panel} w-full max-w-2xl p-5`}>
           <div className="flex items-start justify-between gap-3"><h2 className="font-display text-xl font-black">☁️ Nube / Despliegue</h2><button className={btnGhost} onClick={close}>✕ Cerrar</button></div>
-          <p className="mt-2 text-sm">Estado actual: <b>{cloud === "conectado" ? `Guardado: ${CLOUD_MODE}` : "Guardado: Local"}</b>. Con las variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY en Vercel, gobernantes y batallas se guardan en Supabase. Sin esas variables, se guardan solo en este navegador.</p>
+          <p className="mt-2 text-sm">Estado actual: <b>{cloud === "conectado" ? `Guardado: ${CLOUD_MODE}` : "Guardado: Local"}</b>. Fase 1: cuentas privadas con Supabase Auth. El perfil público va en player_profiles y tu estado privado en player_states con RLS. Sin variables de entorno, el juego guarda solo en este navegador.</p>
           <h3 className="mt-4 font-bold text-[var(--gold2)]">Despliegue propio (GitHub + Vercel + Supabase)</h3>
           <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-[var(--muted)]">
-            <li>Crea un proyecto en Supabase, abre SQL Editor y ejecuta el SQL de abajo o el archivo supabase.sql del repo.</li>
-            <li>En Supabase copia Project URL y la clave publishable o anon. Nunca copies la secret ni la service_role.</li>
+            <li>En Supabase abre SQL Editor y ejecuta completo el SQL de abajo o el archivo supabase.sql del repo.</li>
+            <li>En Supabase Authentication configura tu URL de Vercel como Site URL y Redirect URL para confirmación y recuperación de contraseña.</li>
             <li>Sube esta carpeta a GitHub. En la raíz del repo debe quedar package.json.</li>
-            <li>Importa el repo en Vercel, deja Framework Vite, agrega VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY y pulsa Deploy.</li>
+            <li>En Vercel deja Framework Vite y las variables VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY. Cada push a GitHub despliega solo.</li>
           </ol>
-          <label className="mt-4 block text-sm font-bold">SQL completo para Supabase
+          <label className="mt-4 block text-sm font-bold">SQL completo fase 1 para Supabase
             <textarea ref={sqlRef} readOnly value={SQL_TEXT} rows={12} className={`${inputCls} mt-1 font-mono text-xs`} /></label>
           <div className="mt-3 flex items-center gap-3"><button className={btnGold} onClick={copy}>📋 Copiar SQL</button>{copied && <span className="font-bold text-green-300">{copied}</span>}</div>
         </div>
